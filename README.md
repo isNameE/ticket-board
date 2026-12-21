@@ -1,21 +1,19 @@
-# Ticket Board
+# Журнал заявок
 
-A local ticket board with a Python HTTP backend and SQLite persistence. Create tickets, assign priorities, and see a summary of the queue.
+Локальный журнал заявок с HTTP-сервером на Python и хранением в SQLite. Можно создать заявку, задать приоритет и посмотреть сводку очереди.
 
-## Run
-
-Python 3.10+ is sufficient; no third-party packages are required.
+## Запуск
 
 ```sh
 python3 app.py --port 8000 --db ticket-board.sqlite
 ```
 
-Open http://127.0.0.1:8000. The service binds to the loopback interface. `GET /api/items` returns the tickets and summary. To add a ticket, send `POST /api/items` with JSON such as `{"title":"Notification delay","priority":"high"}`.
+Требуется Python 3.10+, внешних пакетов нет. Откройте http://127.0.0.1:8000. `GET /api/items` возвращает заявки и сводку, `POST /api/items` добавляет заявку, например `{"title":"Задержка уведомлений","priority":"high"}`. Записи сохраняются между запусками. Сервер слушает только локальный адрес; учётных записей нет.
 
-## Verify
+## Проверка
 
 ```sh
 python3 test_app.py
 ```
 
-Records persist across restarts. The application is designed for local use, with no sign-in or public deployment. Use synthetic ticket data. AI assistance was used in preparing this repository.
+При подготовке проекта использовался ИИ.
