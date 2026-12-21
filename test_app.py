@@ -1,53 +1,62 @@
-from pathlib import Path
 import json
-import socket
-import subprocess
-import sys
-import tempfile
-import time
+import os
 import unittest
-from urllib import request, error
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from uuid import uuid4
 
-CASES = {".":{"title":"Сбой уведомлений","priority":"high"}}
-ROOT = Path(__file__).resolve().parent
+BASE_URL = os.environ.get("TEST_BASE_URL")
 
-class SmokeTests(unittest.TestCase):
-    def test_api_round_trip(self):
-        for project, payload in CASES.items():
-            with self.subTest(project=project), tempfile.TemporaryDirectory() as tmp:
-                with socket.socket() as sock:
-                    sock.bind(("127.0.0.1", 0))
-                    port = sock.getsockname()[1]
-                url = f"http://127.0.0.1:{port}"
-                with subprocess.Popen([sys.executable, str(ROOT / project / "app.py"), "--port", str(port),
-                                       "--db", str(Path(tmp) / "smoke.sqlite")], 
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
-                    try:
-                        for _ in range(50):
-                            try:
-                                with request.urlopen(url, timeout=.5) as res:
-                                    self.assertIn(b"<form>", res.read())
-                                break
-                            except error.URLError:
-                                if proc.poll() is not None:
-                                    self.fail("Server quit before opening")
-                                time.sleep(.025)
-                        else:
-                            self.fail("Server did not start")
-                        endpoint = url + "/api/items"
-                        with request.urlopen(request.Request(endpoint, data=json.dumps(payload).encode()), timeout=1) as res:
-                            self.assertEqual(res.status, 201)
-                        with request.urlopen(endpoint, timeout=1) as res:
-                            data = json.load(res)
-                            self.assertEqual(len(data["items"]), 1)
-                            self.assertTrue(data["summary"])
-                        with self.assertRaises(error.HTTPError) as exc:
-                            request.urlopen(request.Request(endpoint, data=b'{}'), timeout=1)
-                        self.assertEqual(exc.exception.code, 400)
-                    finally:
-                        if proc.poll() is None:
-                            proc.terminate()
-                        proc.wait(timeout=5)
+
+class ParsingTests(unittest.TestCase):
+    def test_create_preserves_unicode_and_trims_spaces(self):
+        from app import parse_ticket
+
+        self.assertEqual(parse_ticket({"title": "  Сбой  ", "priority": "high"}), ("Сбой", "high"))
+
+    def test_invalid_payloads(self):
+        from app import parse_ticket
+
+        for data in [{}, [], {"title": "x", "priority": "urgent"},
+                     {"title": "x" * 81, "priority": "low"}, {"title": "a\x00b", "priority": "normal"}]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                parse_ticket(data)
+
+
+@unittest.skipUnless(BASE_URL, "Укажите TEST_BASE_URL для HTTP-проверки")
+class LiveTests(unittest.TestCase):
+    def call(self, path, data=None):
+        body = None if data is None else json.dumps(data).encode("utf-8")
+        req = Request(BASE_URL + path, data=body, headers={"Content-Type": "application/json"})
+        with urlopen(req, timeout=10) as response:
+            return response.status, response.read()
+
+    def test_health_page_and_ticket_order(self):
+        status, body = self.call("/healthz")
+        self.assertEqual((status, json.loads(body)), (200, {"status": "ok"}))
+        self.assertIn(b"<form>", self.call("/")[1])
+        suffix = uuid4().hex
+        titles = ["Сбой уведомлений ' " + suffix, "Плановое обновление " + suffix]
+        ids = []
+        for title, priority in zip(titles, ("high", "low")):
+            status, body = self.call("/api/items", {"title": title, "priority": priority})
+            self.assertEqual(status, 201)
+            ids.append(json.loads(body)["id"])
+        self.assertGreater(ids[1], ids[0])
+        _, body = self.call("/api/items")
+        data = json.loads(body)
+        selected = [item["title"] for item in data["items"] if item["id"] in ids]
+        self.assertEqual(selected, titles)
+        self.assertEqual(data["summary"], f"Срочных: {sum(i['priority'] == 'high' for i in data['items'])}")
+
+    def test_invalid_and_unknown_requests(self):
+        with self.assertRaises(HTTPError) as exc:
+            self.call("/api/items", {})
+        self.assertEqual(exc.exception.code, 400)
+        with self.assertRaises(HTTPError) as exc:
+            self.call("/absent")
+        self.assertEqual(exc.exception.code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

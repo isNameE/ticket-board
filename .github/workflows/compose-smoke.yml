@@ -1,0 +1,39 @@
+name: Compose smoke test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      TEST_BASE_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare temporary database and app
+        run: |
+          python3 -c "from pathlib import Path; from secrets import token_urlsafe; Path('.env').write_text('POSTGRES_PASSWORD=' + token_urlsafe(32) + '\\n')"
+          docker compose up --build --wait --wait-timeout 80
+      - name: Verify HTTP API while talking to PostgreSQL
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m unittest -v
+      - name: Recreate containers and check that the data survived
+        run: |
+          docker compose down
+          docker compose up --wait --wait-timeout 80
+          curl -fsS "$TEST_BASE_URL/api/items" | grep -Fq 'Сбой уведомлений'
+      - name: Diagnostics
+        if: failure()
+        run: docker compose logs
+      - name: Clean up disposable CI database
+        if: always()
+        run: docker compose down -v
